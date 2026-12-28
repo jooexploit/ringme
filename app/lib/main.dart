@@ -21,6 +21,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'l10n.dart';
 import 'voice.dart';
 
 void main() {
@@ -38,8 +39,12 @@ class RannaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'رنة',
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, lang, _) => MaterialApp(
+      title: 'Ringme',
+      locale: Locale(lang),
+      supportedLocales: const [Locale('ar'), Locale('en')],
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true).copyWith(
         colorScheme: ColorScheme.fromSeed(
@@ -49,6 +54,7 @@ class RannaApp extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFF121212),
       ),
       home: const HomePage(),
+      ),
     );
   }
 }
@@ -60,7 +66,7 @@ class IncomingCall {
         reason = (json['reason'] ?? '') as String,
         message = (json['message'] ?? '') as String,
         urgency = (json['urgency'] ?? 'normal') as String,
-        quickReplies = ((json['quick_replies'] as List?) ?? const ['تمام'])
+        quickReplies = ((json['quick_replies'] as List?) ?? [tr('تمام')])
             .map((e) => e.toString())
             .toList();
 
@@ -91,7 +97,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _statusTimer;
   bool _connected = false;
   static const _native = MethodChannel('ringme/native');
-  String _lastEvent = 'لسه مفيش مكالمات';
+  String _lastEvent = tr('لسه مفيش مكالمات');
   IncomingCall? _call;
   bool _answered = false;
   final _replyController = TextEditingController();
@@ -120,6 +126,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         final prefs = await SharedPreferences.getInstance();
         final seen = prefs.getBool('seen_onboarding') ?? false;
+        appLang.value = prefs.getString('lang') ?? 'ar';
         if (mounted) {
           setState(() {
             _splash = false;
@@ -156,7 +163,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           final raw = call.arguments as String?;
           if (raw != null) _onIncomingCall(raw);
         case 'onCallEnded':
-          if (_call != null) _endCall('المكالمة خلصت');
+          if (_call != null) _endCall(tr('المكالمة خلصت'));
         case 'onStatus':
           setState(() => _connected = call.arguments == true);
         case 'onSpeechResult':
@@ -168,7 +175,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         case 'onSpeechError':
           setState(() {
             _listening = false;
-            _lastEvent = 'التعرف على الصوت ما اشتغلش، اكتب ردك يدوي';
+            _lastEvent = tr('التعرف على الصوت ما اشتغلش، اكتب ردك يدوي');
           });
       }
       return null;
@@ -178,7 +185,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final canFull = await _native.invokeMethod<bool>('canUseFullScreenIntent');
       if (canFull == false && mounted) {
         setState(() => _lastEvent =
-            'فعّل صلاحية الإشعارات بملء الشاشة من إعدادات التطبيق عشان المكالمة تظهر فوق القفل');
+            tr('فعّل صلاحية الإشعارات بملء الشاشة من إعدادات التطبيق عشان المكالمة تظهر فوق القفل'));
       }
     } catch (_) {}
   }
@@ -292,13 +299,46 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
 تحذير: التوكن اللي فوق ده مفتاح الرنين، ما تشاركهوش مع أي حد تاني.
 ''';
 
+  static const _promptTemplateEn = """
+You can ring your owner's phone through the Ringme app when you need their decision or a quick reply.
+
+How to ring:
+Send a POST request to:
+{{RELAY_URL}}/call
+
+Headers:
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+User-Agent: <your-name>/1.0   (a custom User-Agent is required)
+
+JSON body:
+{
+  "agent_name": "your name",
+  "reason": "short reason for the call",
+  "message": "message spoken aloud on the phone (Arabic or English)",
+  "urgency": "normal",
+  "quick_replies": ["OK, continue", "Wait", "Later"]
+}
+
+- urgency: "normal", or "high" for important things only.
+- quick_replies: 2-4 short tap options; the owner can also reply by typing or speaking.
+- The request waits for the reply (up to 60 seconds) and returns JSON with status: accepted (with reply) / rejected / snoozed / no_answer. If the phone is offline or ringing is off: 503 no phone connected.
+
+When to ring:
+- When you need a decision or approval and can't continue without it.
+- When important work finishes, or an error needs the owner's input.
+- Don't ring for trivial or repeated things, and don't ring more than once about the same topic without a reply.
+
+Warning: the token above is the ring key. Never share it with anyone.
+""";
+
   String _agentPrompt() {
     final token = _tokenController.text.trim();
     var relay = _urlController.text.trim();
     relay = relay.replaceFirst('wss://', 'https://').replaceFirst('ws://', 'http://');
     if (relay.endsWith('/')) relay = relay.substring(0, relay.length - 1);
     if (relay.isEmpty) relay = 'https://ringme-relay.<your-subdomain>.workers.dev';
-    return _promptTemplate
+    return (isAr ? _promptTemplate : _promptTemplateEn)
         .replaceAll('{{RELAY_URL}}', relay)
         .replaceAll('{{TOKEN}}', token.isEmpty ? '<TOKEN>' : token);
   }
@@ -306,8 +346,8 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
   Future<void> _copyPrompt() async {
     await Clipboard.setData(ClipboardData(text: _agentPrompt()));
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('اتنسخ البرومبت ✅ الصقه لأي AI agent')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr('اتنسخ البرومبت ✅ الصقه لأي AI agent'))));
     }
   }
 
@@ -321,7 +361,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
 
   Future<void> _downloadModel(bool tts) async {
     if (_downloading) return;
-    setState(() { _downloading = true; _downloadStatus = 'بيبدأ التنزيل…'; _downloadFraction = null; });
+    setState(() { _downloading = true; _downloadStatus = tr('بيبدأ التنزيل…'); _downloadFraction = null; });
     try {
       void prog(String label, double f) {
         if (mounted) {
@@ -336,9 +376,9 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
       } else {
         await VoiceModels.ensureStt(onProgress: prog);
       }
-      if (mounted) setState(() => _downloadStatus = 'خلص ✅ بيشتغل من غير نت بعد كده');
+      if (mounted) setState(() => _downloadStatus = tr('خلص ✅ بيشتغل من غير نت بعد كده'));
     } catch (e) {
-      if (mounted) setState(() => _downloadStatus = 'التنزيل فشل، جرّب تاني لما النت يتحسن');
+      if (mounted) setState(() => _downloadStatus = tr('التنزيل فشل، جرّب تاني لما النت يتحسن'));
     } finally {
       if (mounted) setState(() { _downloading = false; _downloadFraction = null; });
       _refreshModels();
@@ -348,10 +388,10 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
   Future<void> _createToken() async {
     if (_creatingToken) return;
     if (_urlController.text.trim().isEmpty) {
-      setState(() => _testStatus = 'حط عنوان الـ relay بتاعك الأول — انشره على Cloudflare بتاعك مجانًا (الخطوات في README المشروع) وبعدين الصق عنوانه هنا');
+      setState(() => _testStatus = tr('حط عنوان الـ relay بتاعك الأول — انشره على Cloudflare بتاعك مجانًا (الخطوات في README المشروع) وبعدين الصق عنوانه هنا'));
       return;
     }
-    setState(() { _creatingToken = true; _testStatus = 'بنعملك توكن جديد…'; });
+    setState(() { _creatingToken = true; _testStatus = tr('بنعملك توكن جديد…'); });
     try {
       var base = _urlController.text.trim();
       base = base.replaceFirst('wss://', 'https://').replaceFirst('ws://', 'http://');
@@ -372,12 +412,12 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
       _tokenController.text = token;
       await _saveSettings();
       if (mounted) {
-        setState(() => _testStatus = 'اتعمل توكنك ✅ ده مفتاح الرنين بتاعك، هيظهر في البرومبت اللي هتديه للـ AI');
+        setState(() => _testStatus = tr('اتعمل توكنك ✅ ده مفتاح الرنين بتاعك، هيظهر في البرومبت اللي هتديه للـ AI'));
       }
       await _testConnection();
     } catch (_) {
       if (mounted) {
-        setState(() => _testStatus = 'ما قدرناش نعمل التوكن — اتأكد من عنوان الـ relay بتاعك ومن النت وجرّب تاني');
+        setState(() => _testStatus = tr('ما قدرناش نعمل التوكن — اتأكد من عنوان الـ relay بتاعك ومن النت وجرّب تاني'));
       }
     } finally {
       if (mounted) setState(() => _creatingToken = false);
@@ -386,10 +426,10 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
 
   Future<void> _testConnection() async {
     if (_tokenController.text.trim().isEmpty) {
-      setState(() => _testStatus = 'اعمل توكن الأول أو الصق توكن موجود');
+      setState(() => _testStatus = tr('اعمل توكن الأول أو الصق توكن موجود'));
       return;
     }
-    setState(() { _testing = true; _testStatus = 'بيجرّب الاتصال…'; });
+    setState(() { _testing = true; _testStatus = tr('بيجرّب الاتصال…'); });
     await _setAllowCalls(true);
     await _startService(restart: true);
     var ok = false;
@@ -402,8 +442,8 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         _testing = false;
         _connected = ok;
         _testStatus = ok
-            ? 'متصل ✅ موبايلك جاهز يستقبل رنة'
-            : 'لسه مش متصل — اتأكد من التوكن والنت وجرّب تاني';
+            ? tr('متصل ✅ موبايلك جاهز يستقبل رنة')
+            : tr('لسه مش متصل — اتأكد من التوكن والنت وجرّب تاني');
       });
     }
   }
@@ -443,9 +483,9 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
     final t = DateTime.tryParse(iso ?? '');
     if (t == null) return '';
     final d = DateTime.now().difference(t);
-    if (d.inMinutes < 1) return 'دلوقتي';
-    if (d.inMinutes < 60) return 'من ${d.inMinutes} دقيقة';
-    if (d.inHours < 24) return 'من ${d.inHours} ساعة';
+    if (d.inMinutes < 1) return tr('دلوقتي');
+    if (d.inMinutes < 60) return tr('من ${d.inMinutes} دقيقة');
+    if (d.inHours < 24) return tr('من ${d.inHours} ساعة');
     return '${t.day}/${t.month} ${t.hour}:${t.minute.toString().padLeft(2, '0')}';
   }
 
@@ -457,24 +497,24 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Row(
+            Row(
               children: [
                 Icon(Icons.smart_toy_outlined, color: Color(0xFF1ED760)),
                 SizedBox(width: 8),
                 Expanded(
-                  child: Text('الـ agents اللي رنوا عليك',
+                  child: Text(tr('الـ agents اللي رنوا عليك'),
                       style: TextStyle(
                           fontSize: 17, fontWeight: FontWeight.bold)),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            const Text(
-                'دي قائمة اللي اتصلوا بيك فعلًا من التطبيق ده. كلهم بيستخدموا نفس التوكن دلوقتي؛ توكن خاص لكل agent جاي في خطوة الإنتاج.',
+            Text(
+                tr('دي قائمة اللي اتصلوا بيك فعلًا من التطبيق ده. كلهم بيستخدموا نفس التوكن دلوقتي؛ توكن خاص لكل agent جاي في خطوة الإنتاج.'),
                 style: TextStyle(color: Colors.white70, height: 1.6)),
             const SizedBox(height: 10),
             if (_agents.isEmpty)
-              const Text('لسه مفيش agent رن عليك — أول مكالمة هتظهر هنا.',
+              Text(tr('لسه مفيش agent رن عليك — أول مكالمة هتظهر هنا.'),
                   style: TextStyle(color: Colors.white54))
             else
               for (final a in _agents)
@@ -505,7 +545,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
     final msg = jsonDecode(raw) as Map<String, dynamic>;
     if (msg['type'] != 'incoming_call') return;
     final incoming = IncomingCall.fromJson(msg);
-    _recordAgent(incoming.agentName, incoming.reason, 'بيرن دلوقتي');
+    _recordAgent(incoming.agentName, incoming.reason, tr('بيرن دلوقتي'));
     setState(() {
       _call = incoming;
       _answered = false;
@@ -530,7 +570,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
           onProgress: (label, f) {
         if (mounted) {
           setState(() =>
-              _voiceStatus = '$label ${(f * 100).round()}% — مرة واحدة بس');
+              _voiceStatus = tr('$label ${(f * 100).round()}% — مرة واحدة بس'));
         }
       });
       if (mounted) setState(() => _voiceStatus = '');
@@ -542,7 +582,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         await tts.speak(text);
       } catch (_) {}
       if (mounted) {
-        setState(() => _voiceStatus = 'الصوت المحلي ما اشتغلش: $e');
+        setState(() => _voiceStatus = tr('الصوت المحلي ما اشتغلش: $e'));
       }
     }
   }
@@ -554,12 +594,12 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
       try {
         final path = await _recorder.stop();
         if (path == null) return;
-        setState(() => _voiceStatus = 'بيحوّل كلامك لنص…');
+        setState(() => _voiceStatus = tr('بيحوّل كلامك لنص…'));
         final text = await VoiceModels.transcribe(path,
             onProgress: (label, f) {
           if (mounted) {
             setState(() =>
-                _voiceStatus = '$label ${(f * 100).round()}% — مرة واحدة بس');
+                _voiceStatus = tr('$label ${(f * 100).round()}% — مرة واحدة بس'));
           }
         });
         if (!mounted) return;
@@ -570,13 +610,13 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         if (text.isNotEmpty) {
           _confirmCustomReply();
         } else {
-          setState(() => _lastEvent = 'ما سمعتش كلام واضح، جرّب تاني أو اكتب');
+          setState(() => _lastEvent = tr('ما سمعتش كلام واضح، جرّب تاني أو اكتب'));
         }
       } catch (e) {
         if (mounted) {
           setState(() {
             _voiceStatus = '';
-            _lastEvent = 'التعرف على الصوت فشل، اكتب ردك يدوي';
+            _lastEvent = tr('التعرف على الصوت فشل، اكتب ردك يدوي');
           });
         }
       }
@@ -586,7 +626,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
       if (!await _recorder.hasPermission()) {
         await _native.invokeMethod('requestMicrophone');
         if (mounted) {
-          setState(() => _lastEvent = 'فعّل صلاحية الميكروفون من قائمة الصلاحيات');
+          setState(() => _lastEvent = tr('فعّل صلاحية الميكروفون من قائمة الصلاحيات'));
         }
         return;
       }
@@ -602,7 +642,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
       if (mounted) setState(() => _listening = true);
     } catch (_) {
       if (mounted) {
-        setState(() => _lastEvent = 'الميكروفون مش متاح، اكتب ردك يدوي');
+        setState(() => _lastEvent = tr('الميكروفون مش متاح، اكتب ردك يدوي'));
       }
     }
   }
@@ -613,14 +653,14 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
     showDialog<void>(
       context: context,
       builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
+        textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
         child: AlertDialog(
-          title: const Text('ابعت الرد ده؟'),
+          title: Text(tr('ابعت الرد ده؟')),
           content: Text(text, style: const TextStyle(fontSize: 17, height: 1.6)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('عدّل'),
+              child: Text(tr('عدّل')),
             ),
             FilledButton(
               onPressed: () {
@@ -628,7 +668,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 _replyController.clear();
                 _respond('accepted', text);
               },
-              child: const Text('ابعت'),
+              child: Text(tr('ابعت')),
             ),
           ],
         ),
@@ -645,14 +685,14 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
       'reply': reply,
     }).catchError((_) => null);
     _recordAgent(call.agentName, call.reason, switch (status) {
-      'accepted' => 'رديت عليه',
-      'snoozed' => 'أجلته',
-      _ => 'رفضته',
+      'accepted' => tr('رديت عليه'),
+      'snoozed' => tr('أجلته'),
+      _ => tr('رفضته'),
     });
     _endCall(switch (status) {
-      'accepted' => 'رديت على ${call.agentName}${reply != null ? ': $reply' : ''} ✅',
-      'snoozed' => 'أجلت مكالمة ${call.agentName} ⏰',
-      _ => 'رفضت مكالمة ${call.agentName} ✖',
+      'accepted' => '${tr('رديت على')} ${call.agentName}${reply != null ? ': $reply' : ''} ✅',
+      'snoozed' => tr('أجلت مكالمة ${call.agentName} ⏰'),
+      _ => tr('رفضت مكالمة ${call.agentName} ✖'),
     });
   }
 
@@ -703,7 +743,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
   @override
   Widget build(BuildContext context) {
     return Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
       child: _splash
           ? _buildSplash()
           : _onboarding
@@ -725,10 +765,10 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
               child: Image.asset('assets/logo.png', width: 140, height: 140),
             ),
             const SizedBox(height: 24),
-            const Text('رنة',
+            Text(tr('رنة'),
                 style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            const Text('خلي الـ AI agent بتاعك يرن عليك',
+            Text(tr('خلي الـ AI agent بتاعك يرن عليك'),
                 style: TextStyle(color: Colors.white70, fontSize: 16)),
             const SizedBox(height: 32),
             const CircularProgressIndicator(color: Color(0xFF1ED760)),
@@ -739,12 +779,12 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
   }
 
   Widget _buildOnboarding() {
-    const titles = [
-      'أهلًا بيك في رنة 🌵',
-      'الصلاحيات',
-      'الصوت على موبايلك',
-      'ربط الـ agent بتاعك',
-      'انسخ البرومبت',
+    final titles = [
+      tr('أهلًا بيك في رنة 🌵'),
+      tr('الصلاحيات'),
+      tr('الصوت على موبايلك'),
+      tr('ربط الـ agent بتاعك'),
+      tr('انسخ البرومبت'),
     ];
     final corePerms = _perms['notifications'] == true &&
         _perms['fullScreen'] == true;
@@ -795,7 +835,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                   if (_step > 0)
                     OutlinedButton(
                       onPressed: () => setState(() => _step--),
-                      child: const Text('رجوع'),
+                      child: Text(tr('رجوع')),
                     ),
                   const Spacer(),
                   if (_step == 2)
@@ -803,7 +843,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                       onPressed: _downloading
                           ? null
                           : () => setState(() => _step++),
-                      child: const Text('تخطي دلوقتي'),
+                      child: Text(tr('تخطي دلوقتي')),
                     ),
                   const SizedBox(width: 8),
                   FilledButton(
@@ -822,23 +862,23 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                         padding: const EdgeInsets.symmetric(
                             horizontal: 28, vertical: 14)),
                     child: Text(
-                        _step == titles.length - 1 ? 'ادخل التطبيق' : 'التالي',
+                        _step == titles.length - 1 ? tr('ادخل التطبيق') : tr('التالي'),
                         style: const TextStyle(fontSize: 17)),
                   ),
                 ],
               ),
               if (!canNext && _step == 1)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 8),
                   child: Text(
-                      'فعّل الإشعارات والمكالمة بملء الشاشة عشان تقدر تكمل — دوس «فعّل» وهي هتطلبها أو توديك لمكانها.',
+                      tr('فعّل الإشعارات والمكالمة بملء الشاشة عشان تقدر تكمل — دوس «فعّل» وهي هتطلبها أو توديك لمكانها.'),
                       style: TextStyle(color: Colors.amber, height: 1.6)),
                 ),
               if (!canNext && _step == 3)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 8),
                   child: Text(
-                      'دوس «اعملّي توكن» وهيتعمل ويتجرب الاتصال لوحده، ولما يبقى أخضر كمّل.',
+                      tr('دوس «اعملّي توكن» وهيتعمل ويتجرب الاتصال لوحده، ولما يبقى أخضر كمّل.'),
                       style: TextStyle(color: Colors.amber, height: 1.6)),
                 ),
             ],
@@ -851,21 +891,23 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
   Widget _wizardStep(bool corePerms) {
     switch (_step) {
       case 0:
-        const items = [
-          (Icons.phone_in_talk, 'الـ agent يرن عليك',
-              'أي AI agent معاه التوكن يقدر يرن على موبايلك زي مكالمة حقيقية، حتى والتطبيق مقفول.'),
-          (Icons.record_voice_over, 'اسمع ورد بصوتك',
-              'الرسالة بتتقال بصوت عربي أو إنجليزي على موبايلك، وتقدر ترد بزرار سريع أو تكتب أو تتكلم ويتحول كلامك لنص تأكده قبل ما يتبعت.'),
-          (Icons.toggle_on, 'انت المتحكم',
-              'في زرار كبير في التطبيق: سامح للذكاء الاصطناعي يرن عليك أو امنعه في أي وقت.'),
-          (Icons.lock, 'التوكن هو المفتاح',
-              'ما تشاركش التوكن مع حد ما تثقش فيه؛ اللي معاه التوكن يقدر يرن عليك.'),
+        final items = [
+          (Icons.phone_in_talk, tr('الـ agent يرن عليك'),
+              tr('أي AI agent معاه التوكن يقدر يرن على موبايلك زي مكالمة حقيقية، حتى والتطبيق مقفول.')),
+          (Icons.record_voice_over, tr('اسمع ورد بصوتك'),
+              tr('الرسالة بتتقال بصوت عربي أو إنجليزي على موبايلك، وتقدر ترد بزرار سريع أو تكتب أو تتكلم ويتحول كلامك لنص تأكده قبل ما يتبعت.')),
+          (Icons.toggle_on, tr('انت المتحكم'),
+              tr('في زرار كبير في التطبيق: سامح للذكاء الاصطناعي يرن عليك أو امنعه في أي وقت.')),
+          (Icons.lock, tr('التوكن هو المفتاح'),
+              tr('ما تشاركش التوكن مع حد ما تثقش فيه؛ اللي معاه التوكن يقدر يرن عليك.')),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-                'رنة بتخلي الـ AI agent بتاعك يرن عليك لما يحتاجك، بدل ما يستناك تفتح الشات. هنظبط كل حاجة في خطوات بسيطة:',
+            _langSwitcher(),
+            const SizedBox(height: 16),
+            Text(
+                tr('رنة بتخلي الـ AI agent بتاعك يرن عليك لما يحتاجك، بدل ما يستناك تفتح الشات. هنظبط كل حاجة في خطوات بسيطة:'),
                 style: TextStyle(fontSize: 16, height: 1.7, color: Colors.white70)),
             const SizedBox(height: 16),
             for (final (icon, title, body) in items)
@@ -888,8 +930,8 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-                'دوس «فعّل» على أي صلاحية ناقصة، وهي هتطلبها منك أو توديك لمكانها بالظبط في الإعدادات. لما ترجع هتلاقيها خضرا لوحدها.',
+            Text(
+                tr('دوس «فعّل» على أي صلاحية ناقصة، وهي هتطلبها منك أو توديك لمكانها بالظبط في الإعدادات. لما ترجع هتلاقيها خضرا لوحدها.'),
                 style: TextStyle(fontSize: 16, height: 1.7, color: Colors.white70)),
             _permissionChecklist(),
           ],
@@ -900,21 +942,21 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-                'الصوت بيشتغل على موبايلك نفسه من غير نت بعد التنزيل. نزّل اللي تحتاجه دلوقتي، أو تخطى وهيتنزل أول مرة تستخدمه.',
+            Text(
+                tr('الصوت بيشتغل على موبايلك نفسه من غير نت بعد التنزيل. نزّل اللي تحتاجه دلوقتي، أو تخطى وهيتنزل أول مرة تستخدمه.'),
                 style: TextStyle(fontSize: 16, height: 1.7, color: Colors.white70)),
             const SizedBox(height: 16),
             _modelCard(
               icon: Icons.volume_up,
-              title: 'صوت الرسالة (عربي + إنجليزي)',
-              body: 'حوالي 134MB مرة واحدة — عشان تسمع رسالة الـ agent بصوت واضح.',
+              title: tr('صوت الرسالة (عربي + إنجليزي)'),
+              body: tr('حوالي 134MB مرة واحدة — عشان تسمع رسالة الـ agent بصوت واضح.'),
               ready: ttsReady,
               onDownload: () => _downloadModel(true),
             ),
             _modelCard(
               icon: Icons.mic_none,
-              title: 'موديل الميكروفون',
-              body: 'حوالي 103MB مرة واحدة — عشان ترد بصوتك ويتحول كلامك لنص عربي أو إنجليزي.',
+              title: tr('موديل الميكروفون'),
+              body: tr('حوالي 103MB مرة واحدة — عشان ترد بصوتك ويتحول كلامك لنص عربي أو إنجليزي.'),
               ready: sttReady,
               onDownload: () => _downloadModel(false),
             ),
@@ -935,14 +977,14 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-                'رنة مفتوحة المصدر وبتشتغل على الـ relay بتاعك انت: انشره مجانًا على حساب Cloudflare بتاعك (خطوات بسيطة في README المشروع على GitHub)، والصق عنوانه هنا. بعدين دوس «اعملّي توكن» وهنعملك توكن خاص بيك ونسجّله عند الـ relay بتاعك، ونديك برومبت جاهز لأي AI agent.',
+            Text(
+                tr('رنة مفتوحة المصدر وبتشتغل على الـ relay بتاعك انت: انشره مجانًا على حساب Cloudflare بتاعك (خطوات بسيطة في README المشروع على GitHub)، والصق عنوانه هنا. بعدين دوس «اعملّي توكن» وهنعملك توكن خاص بيك ونسجّله عند الـ relay بتاعك، ونديك برومبت جاهز لأي AI agent.'),
                 style: TextStyle(fontSize: 16, height: 1.7, color: Colors.white70)),
             const SizedBox(height: 16),
             TextField(
               controller: _urlController,
-              decoration: const InputDecoration(
-                labelText: 'عنوان الـ relay بتاعك',
+              decoration: InputDecoration(
+                labelText: tr('عنوان الـ relay بتاعك'),
                 hintText: 'wss://ringme-relay.<your-subdomain>.workers.dev',
                 border: OutlineInputBorder(),
               ),
@@ -954,10 +996,10 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
               onPressed: _creatingToken ? null : _createToken,
               icon: const Icon(Icons.key),
               label: Text(_creatingToken
-                  ? 'بنعمل التوكن…'
+                  ? tr('بنعمل التوكن…')
                   : (_tokenController.text.trim().isEmpty
-                      ? 'اعملّي توكن'
-                      : 'اعمل توكن جديد')),
+                      ? tr('اعملّي توكن')
+                      : tr('اعمل توكن جديد'))),
               style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 16)),
             ),
@@ -969,7 +1011,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Text('التوكن بتاعك (سرّي)',
+                      Text(tr('التوكن بتاعك (سرّي)'),
                           style: TextStyle(fontWeight: FontWeight.bold)),
                       const SizedBox(height: 8),
                       SelectableText(_tokenController.text.trim(),
@@ -982,12 +1024,12 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                               text: _tokenController.text.trim()));
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                    content: Text('اتنسخ التوكن ✅')));
+                                SnackBar(
+                                    content: Text(tr('اتنسخ التوكن ✅'))));
                           }
                         },
                         icon: const Icon(Icons.copy),
-                        label: const Text('انسخ التوكن'),
+                        label: Text(tr('انسخ التوكن')),
                       ),
                     ],
                   ),
@@ -996,13 +1038,13 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
             ],
             const SizedBox(height: 8),
             ExpansionTile(
-              title: const Text('عندي توكن أصلًا (متقدم)'),
+              title: Text(tr('عندي توكن أصلًا (متقدم)')),
               children: [
                 TextField(
                   controller: _tokenController,
-                  decoration: const InputDecoration(
-                    labelText: 'التوكن',
-                    hintText: 'الصق التوكن هنا',
+                  decoration: InputDecoration(
+                    labelText: tr('التوكن'),
+                    hintText: tr('الصق التوكن هنا'),
                     border: OutlineInputBorder(),
                   ),
                   textDirection: TextDirection.ltr,
@@ -1015,7 +1057,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
             FilledButton.tonalIcon(
               onPressed: _testing ? null : _testConnection,
               icon: Icon(_connected ? Icons.check_circle : Icons.wifi_tethering),
-              label: Text(_testing ? 'بيجرّب…' : 'جرّب الاتصال'),
+              label: Text(_testing ? tr('بيجرّب…') : tr('جرّب الاتصال')),
             ),
             if (_testStatus.isNotEmpty) ...[
               const SizedBox(height: 10),
@@ -1030,8 +1072,8 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-                'انسخ البرومبت ده واديه لأي AI agent، وهو هيفهم ازاي يرن عليك وامتى. البرومبت فيه التوكن بتاعك، فما تبعتهوش لحد ما تثقش فيه.',
+            Text(
+                tr('انسخ البرومبت ده واديه لأي AI agent، وهو هيفهم ازاي يرن عليك وامتى. البرومبت فيه التوكن بتاعك، فما تبعتهوش لحد ما تثقش فيه.'),
                 style: TextStyle(fontSize: 16, height: 1.7, color: Colors.white70)),
             const SizedBox(height: 16),
             _promptCard(),
@@ -1078,7 +1120,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
             else
               FilledButton.tonal(
                 onPressed: _downloading ? null : onDownload,
-                child: const Text('نزّل'),
+                child: Text(tr('نزّل')),
               ),
           ],
         ),
@@ -1093,19 +1135,19 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Row(
+            Row(
               children: [
                 Icon(Icons.content_paste, color: Color(0xFF1ED760)),
                 SizedBox(width: 8),
                 Expanded(
-                  child: Text('برومبت للـ AI agent',
+                  child: Text(tr('برومبت للـ AI agent'),
                       style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            const Text(
-                'انسخه والصقه لأي AI agent عشان يعرف يرن عليك. فيه التوكن بتاعك، فخليه سر بينك وبين اللي تثق فيه.',
+            Text(
+                tr('انسخه والصقه لأي AI agent عشان يعرف يرن عليك. فيه التوكن بتاعك، فخليه سر بينك وبين اللي تثق فيه.'),
                 style: TextStyle(color: Colors.white70, height: 1.6)),
             const SizedBox(height: 12),
             Row(
@@ -1114,7 +1156,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                   child: FilledButton.icon(
                     onPressed: _copyPrompt,
                     icon: const Icon(Icons.copy),
-                    label: const Text('انسخ البرومبت'),
+                    label: Text(tr('انسخ البرومبت')),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1122,14 +1164,14 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                   child: FilledButton.tonalIcon(
                     onPressed: _sharePrompt,
                     icon: const Icon(Icons.share),
-                    label: const Text('شارك'),
+                    label: Text(tr('شارك')),
                   ),
                 ),
               ],
             ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
-              title: const Text('شوف البرومبت'),
+              title: Text(tr('شوف البرومبت')),
               children: [
                 Container(
                   width: double.infinity,
@@ -1151,10 +1193,10 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
 
   Widget _finalChecklist(bool corePerms) {
     final rows = <(String, bool)>[
-      ('الصلاحيات الأساسية مفعّلة', corePerms),
-      ('صوت الرسالة جاهز', _models['tts_ar'] == true && _models['tts_en'] == true),
-      ('موديل الميكروفون جاهز', _models['stt'] == true),
-      ('متصل بالـ relay', _connected),
+      (tr('الصلاحيات الأساسية مفعّلة'), corePerms),
+      (tr('صوت الرسالة جاهز'), _models['tts_ar'] == true && _models['tts_en'] == true),
+      (tr('موديل الميكروفون جاهز'), _models['stt'] == true),
+      (tr('متصل بالـ relay'), _connected),
     ];
     return Card(
       child: Padding(
@@ -1162,7 +1204,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('كل حاجة جاهزة؟',
+            Text(tr('كل حاجة جاهزة؟'),
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             for (final (label, ok) in rows)
@@ -1172,7 +1214,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 leading: Icon(ok ? Icons.check_circle : Icons.radio_button_unchecked,
                     color: ok ? const Color(0xFF1ED760) : Colors.white38),
                 title: Text(label),
-                subtitle: ok ? null : const Text('اختياري — تقدر تكمله بعدين من التطبيق'),
+                subtitle: ok ? null : Text(tr('اختياري — تقدر تكمله بعدين من التطبيق')),
               ),
           ],
         ),
@@ -1183,13 +1225,13 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
 
   Widget _permissionChecklist() {
     final defs = <(String, String, String, String)>[
-      ('notifications', 'الإشعارات', 'عشان تشوف إن في مكالمة واردة',
+      ('notifications', tr('الإشعارات'), tr('عشان تشوف إن في مكالمة واردة'),
           'openNotificationSettings'),
-      ('fullScreen', 'المكالمة بملء الشاشة', 'تظهر فوق شاشة القفل زي مكالمة حقيقية',
+      ('fullScreen', tr('المكالمة بملء الشاشة'), tr('تظهر فوق شاشة القفل زي مكالمة حقيقية'),
           'openFullScreenSettings'),
-      ('microphone', 'الميكروفون', 'عشان ترد بصوتك على الـ agent',
+      ('microphone', tr('الميكروفون'), tr('عشان ترد بصوتك على الـ agent'),
           'requestMicrophone'),
-      ('battery', 'التشغيل في الخلفية', 'تفضل متصلة على طول من غير ما النظام يوقفها',
+      ('battery', tr('التشغيل في الخلفية'), tr('تفضل متصلة على طول من غير ما النظام يوقفها'),
           'requestIgnoreBatteryOptimizations'),
     ];
     final allOk = defs.every((d) => _perms[d.$1] == true);
@@ -1206,7 +1248,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                     color: allOk ? const Color(0xFF1ED760) : Colors.amber),
                 const SizedBox(width: 8),
                 Text(
-                  allOk ? 'كل الصلاحيات تمام ✅' : 'صلاحيات ناقصة',
+                  allOk ? tr('كل الصلاحيات تمام ✅') : tr('صلاحيات ناقصة'),
                   style: const TextStyle(
                       fontSize: 17, fontWeight: FontWeight.bold),
                 ),
@@ -1214,7 +1256,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
             ),
             if (!allOk) ...[
               const SizedBox(height: 6),
-              const Text('دوس على أي واحدة وهي هتطلبها أو توديك لمكانها بالظبط.',
+              Text(tr('دوس على أي واحدة وهي هتطلبها أو توديك لمكانها بالظبط.'),
                   style: TextStyle(color: Colors.white70)),
             ],
             const SizedBox(height: 10),
@@ -1241,7 +1283,7 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                           Future<void>.delayed(
                               const Duration(seconds: 1), _refreshPerms);
                         },
-                        child: const Text('فعّل'),
+                        child: Text(tr('فعّل')),
                       ),
               ),
           ],
@@ -1250,9 +1292,27 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
     );
   }
 
+  Widget _langSwitcher() {
+    return SegmentedButton<String>(
+      segments: const [
+        ButtonSegment(value: 'ar', label: Text('العربية')),
+        ButtonSegment(value: 'en', label: Text('English')),
+      ],
+      selected: {appLang.value},
+      onSelectionChanged: (sel) async {
+        appLang.value = sel.first;
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('lang', sel.first);
+        } catch (_) {}
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
   Widget _buildHome() {
     return Scaffold(
-      appBar: AppBar(title: Row(children: [ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.asset('assets/logo.png', width: 34, height: 34)), const SizedBox(width: 10), const Text('رنة')])),
+      appBar: AppBar(title: Row(children: [ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.asset('assets/logo.png', width: 34, height: 34)), const SizedBox(width: 10), Text(tr('رنة'))])),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -1266,14 +1326,16 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(!_allowCalls
-                      ? 'الرنين موقوف من الزرار اللي تحت'
+                      ? tr('الرنين موقوف من الزرار اللي تحت')
                       : _connected
-                          ? 'متصل على طول في الخلفية — تقدر تقفل التطبيق والـ agent يرن عليك'
-                          : 'غير متصل — بيحاول يوصل…'),
+                          ? tr('متصل على طول في الخلفية — تقدر تقفل التطبيق والـ agent يرن عليك')
+                          : tr('غير متصل — بيحاول يوصل…')),
                 ),
               ],
             ),
 
+            const SizedBox(height: 16),
+            _langSwitcher(),
             const SizedBox(height: 20),
             Card(
               color: _allowCalls ? const Color(0xFF173D24) : const Color(0xFF2A2A2A),
@@ -1284,19 +1346,19 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                   value: _allowCalls,
                   onChanged: _setAllowCalls,
                   activeThumbColor: const Color(0xFF1ED760),
-                  title: const Text('سامح للذكاء الاصطناعي يرن عليا',
+                  title: Text(tr('سامح للذكاء الاصطناعي يرن عليا'),
                       style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                   subtitle: Text(_allowCalls
-                      ? 'مفتوح — الـ agent يقدر يرن عليك في أي وقت'
-                      : 'مقفول — محدش هيقدر يرن عليك لحد ما تفتحه'),
+                      ? tr('مفتوح — الـ agent يقدر يرن عليك في أي وقت')
+                      : tr('مقفول — محدش هيقدر يرن عليك لحد ما تفتحه')),
                 ),
               ),
             ),
             const SizedBox(height: 24),
             TextField(
               controller: _urlController,
-              decoration: const InputDecoration(
-                labelText: 'عنوان الـ relay',
+              decoration: InputDecoration(
+                labelText: tr('عنوان الـ relay'),
                 hintText: 'wss://ringme-relay.<your-subdomain>.workers.dev',
                 border: OutlineInputBorder(),
               ),
@@ -1306,8 +1368,8 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
             const SizedBox(height: 14),
             TextField(
               controller: _tokenController,
-              decoration: const InputDecoration(
-                labelText: 'التوكن',
+              decoration: InputDecoration(
+                labelText: tr('التوكن'),
                 border: OutlineInputBorder(),
               ),
               textDirection: TextDirection.ltr,
@@ -1318,10 +1380,10 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 setState(() => _connected = false);
                 _startService(restart: true);
               },
-              child: const Text('حفظ وإعادة الاتصال'),
+              child: Text(tr('حفظ وإعادة الاتصال')),
             ),
             const SizedBox(height: 28),
-            Text('آخر حدث: $_lastEvent',
+            Text(tr('آخر حدث: $_lastEvent'),
                 style: const TextStyle(color: Colors.white70)),
             Card(
               margin: const EdgeInsets.only(top: 20),
@@ -1330,12 +1392,12 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text('تجربة الصوت المحلي',
+                    Text(tr('تجربة الصوت المحلي'),
                         style: TextStyle(
                             fontSize: 17, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 6),
-                    const Text(
-                        'أول مرة هينزّل موديل الصوت (حوالي 67MB) وبعدها بيشتغل من غير نت.',
+                    Text(
+                        tr('أول مرة هينزّل موديل الصوت (حوالي 67MB) وبعدها بيشتغل من غير نت.'),
                         style: TextStyle(color: Colors.white70)),
                     if (_voiceStatus.isNotEmpty) ...[
                       const SizedBox(height: 8),
@@ -1348,9 +1410,9 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                         Expanded(
                           child: FilledButton.tonalIcon(
                             onPressed: () => _speakMessage(
-                                'أهلًا! أنا شوكي، وده صوت رنة المحلي بالعربي.'),
+                                tr('أهلًا! أنا شوكي، وده صوت رنة المحلي بالعربي.')),
                             icon: const Icon(Icons.volume_up),
-                            label: const Text('اسمع الصوت'),
+                            label: Text(tr('اسمع الصوت')),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -1360,15 +1422,15 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                             icon: Icon(
                                 _listening ? Icons.stop : Icons.mic_none),
                             label: Text(_listening
-                                ? 'إيقاف وتحويل'
-                                : 'جرّب الميكروفون'),
+                                ? tr('إيقاف وتحويل')
+                                : tr('جرّب الميكروفون')),
                           ),
                         ),
                       ],
                     ),
                     if (_replyController.text.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      Text('سمعتك بتقول: ${_replyController.text}',
+                      Text(tr('سمعتك بتقول: ${_replyController.text}'),
                           style: const TextStyle(fontSize: 16)),
                     ],
                   ],
@@ -1387,11 +1449,11 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 setState(() { _step = 0; _onboarding = true; });
               },
               icon: const Icon(Icons.restart_alt),
-              label: const Text('إعادة خطوات الإعداد'),
+              label: Text(tr('إعادة خطوات الإعداد')),
             ),
             const SizedBox(height: 20),
-            const Text(
-              'تقدر تقفل التطبيق عادي — هتفضل متصلة في الخلفية والـ agent يقدر يرن عليك.',
+            Text(
+              tr('تقدر تقفل التطبيق عادي — هتفضل متصلة في الخلفية والـ agent يقدر يرن عليك.'),
               style: TextStyle(color: Colors.white54, height: 1.6),
             ),
           ],
@@ -1419,16 +1481,16 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
               const SizedBox(height: 6),
               Text(
                 _answered
-                    ? 'المكالمة شغالة'
-                    : (call.reason.isEmpty ? 'مكالمة واردة' : call.reason),
+                    ? tr('المكالمة شغالة')
+                    : (call.reason.isEmpty ? tr('مكالمة واردة') : call.reason),
                 style: const TextStyle(fontSize: 17, color: Colors.white70),
                 textAlign: TextAlign.center,
               ),
               if (call.urgency == 'high')
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 8),
                   child: Chip(
-                    label: Text('مهم 🔴'),
+                    label: Text(tr('مهم 🔴')),
                     backgroundColor: Color(0xFF5A1414),
                   ),
                 ),
@@ -1463,8 +1525,8 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                     Expanded(
                       child: TextField(
                         controller: _replyController,
-                        decoration: const InputDecoration(
-                          labelText: 'رد مخصص… اكتب أو اتكلم',
+                        decoration: InputDecoration(
+                          labelText: tr('رد مخصص… اكتب أو اتكلم'),
                           border: OutlineInputBorder(),
                         ),
                         minLines: 1,
@@ -1475,13 +1537,13 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                     IconButton.filled(
                       onPressed: _startListening,
                       icon: Icon(_listening ? Icons.stop : Icons.mic_none),
-                      tooltip: 'اتكلم',
+                      tooltip: tr('اتكلم'),
                     ),
                     const SizedBox(width: 4),
                     IconButton.filled(
                       onPressed: _confirmCustomReply,
                       icon: const Icon(Icons.send),
-                      tooltip: 'ابعت الرد',
+                      tooltip: tr('ابعت الرد'),
                     ),
                   ],
                 ),
@@ -1492,9 +1554,9 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                         style: const TextStyle(color: Colors.amber)),
                   ),
                 if (_listening)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(top: 8),
-                    child: Text('بيسجّل… اتكلم عربي أو إنجليزي ودوس إيقاف لما تخلص',
+                    child: Text(tr('بيسجّل… اتكلم عربي أو إنجليزي ودوس إيقاف لما تخلص'),
                         style: TextStyle(color: Colors.white70)),
                   ),
               ],
@@ -1503,16 +1565,16 @@ User-Agent: <اسمك>/1.0   (لازم User-Agent مخصص، الافتراضي 
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _callButton(Icons.call_end, Colors.red, 'رفض',
+                    _callButton(Icons.call_end, Colors.red, tr('رفض'),
                         () => _respond('rejected')),
-                    _callButton(Icons.snooze, Colors.grey.shade700, 'بعدين',
+                    _callButton(Icons.snooze, Colors.grey.shade700, tr('بعدين'),
                         () => _respond('snoozed')),
-                    _callButton(Icons.call, const Color(0xFF1ED760), 'رد',
+                    _callButton(Icons.call, const Color(0xFF1ED760), tr('رد'),
                         _answer),
                   ],
                 )
               else
-                _callButton(Icons.call_end, Colors.red, 'إنهاء',
+                _callButton(Icons.call_end, Colors.red, tr('إنهاء'),
                     () => _respond('accepted')),
               const SizedBox(height: 30),
             ],
