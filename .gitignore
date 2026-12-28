@@ -1,0 +1,27 @@
+# Builds / binaries
+*.apk
+*.aab
+*.gz
+app/build/
+app/.dart_tool/
+app/.flutter-plugins-dependencies
+app/android/local.properties
+app/android/.gradle/
+app/.idea/
+*.iml
+
+# Node / Wrangler
+node_modules/
+.wrangler/
+relay/local/node_modules/
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+*.keystore
+key.properties
+
+# OS / editors
+.DS_Store
+.vscode/

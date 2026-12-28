@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>رنة — محاكاة الموبايل</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, "Segoe UI", Tahoma, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: linear-gradient(160deg, #0d1f16, #121212 60%); color: #eee; }
+  .phone { width: min(380px, 94vw); background: #1b1b1b; border: 1px solid #333; border-radius: 28px;
+           padding: 28px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.6); text-align: center; }
+  .status { font-size: 13px; color: #9e9e9e; margin-bottom: 18px; }
+  .status b.on { color: #1ED760; } .status b.off { color: #ff5252; }
+  .avatar { width: 96px; height: 96px; margin: 10px auto; border-radius: 50%;
+            background: radial-gradient(circle at 35% 35%, #2ee06f, #0e7a3c);
+            display: flex; align-items: center; justify-content: center; font-size: 44px; }
+  .ringing .avatar { animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.08);
+                     box-shadow: 0 0 0 18px rgba(30,215,96,.15); } }
+  h1 { font-size: 24px; margin: 8px 0 4px; }
+  .reason { color: #bdbdbd; min-height: 22px; margin: 0 0 6px; }
+  .message { background: #242424; border-radius: 14px; padding: 12px; min-height: 48px;
+             line-height: 1.7; display: none; }
+  .row { display: flex; gap: 12px; justify-content: center; margin-top: 22px; flex-wrap: wrap; }
+  button { border: 0; border-radius: 999px; padding: 13px 26px; font-size: 16px; cursor: pointer; }
+  .accept { background: #1ED760; color: #06280f; font-weight: 700; }
+  .reject { background: #e53935; color: #fff; }
+  .snooze { background: #424242; color: #eee; }
+  .quick { background: #2e2e2e; color: #eee; border: 1px solid #1ED760; }
+  .hidden { display: none !important; }
+  .token { direction: ltr; font-size: 12px; color: #757575; margin-top: 20px; word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="phone" id="phone">
+  <div class="status">حالة الاتصال بالـ relay: <b id="conn" class="off">غير متصل</b></div>
+  <div class="avatar">🌵</div>
+  <h1 id="agentName">رنة</h1>
+  <p class="reason" id="reason">في انتظار مكالمة من الـ agent بتاعك…</p>
+  <div class="message" id="message"></div>
+
+  <div class="row hidden" id="callButtons">
+    <button class="accept" id="btnAccept">رد 📞</button>
+    <button class="snooze" id="btnSnooze">بعدين ⏰</button>
+    <button class="reject" id="btnReject">رفض ✖</button>
+  </div>
+  <div class="row hidden" id="quickReplies"></div>
+
+  <div class="token" id="tokenLine"></div>
+</div>
+
+<script>
+const TOKEN = new URLSearchParams(location.search).get('token') || 'demo-token-change-me';
+document.getElementById('tokenLine').textContent = 'token: ' + TOKEN;
+
+let ws, currentCall = null, ringTimer = null, audioCtx = null;
+
+function beep() {
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.frequency.value = 880; o.type = 'sine';
+  g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.7);
+  o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.75);
+}
+function startRinging() { stopRinging(); beep(); ringTimer = setInterval(beep, 1400); }
+function stopRinging() { if (ringTimer) clearInterval(ringTimer); ringTimer = null; }
+
+function speak(text) {
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ar-EG'; speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch (e) { /* TTS not available */ }
+}
+
+function showIdle(text) {
+  stopRinging();
+  document.getElementById('phone').classList.remove('ringing');
+  document.getElementById('agentName').textContent = 'رنة';
+  document.getElementById('reason').textContent = text || 'في انتظار مكالمة من الـ agent بتاعك…';
+  document.getElementById('message').style.display = 'none';
+  document.getElementById('callButtons').classList.add('hidden');
+  document.getElementById('quickReplies').classList.add('hidden');
+  currentCall = null;
+}
+
+function answer(status, reply) {
+  if (!currentCall) return;
+  ws.send(JSON.stringify({ type: 'call_response', call_id: currentCall.call_id, status, reply: reply || null }));
+  showIdle(status === 'accepted' ? 'تم الرد على المكالمة ✅' :
+           status === 'snoozed' ? 'تم التأجيل ⏰' : 'تم رفض المكالمة ✖');
+}
+
+function onCall(call) {
+  currentCall = call;
+  document.getElementById('phone').classList.add('ringing');
+  document.getElementById('agentName').textContent = call.agent_name;
+  document.getElementById('reason').textContent = call.reason || 'مكالمة واردة';
+  document.getElementById('message').style.display = 'none';
+  document.getElementById('quickReplies').classList.add('hidden');
+  document.getElementById('callButtons').classList.remove('hidden');
+  startRinging();
+}
+
+document.getElementById('btnAccept').onclick = () => {
+  stopRinging();
+  document.getElementById('phone').classList.remove('ringing');
+  document.getElementById('callButtons').classList.add('hidden');
+  const msg = document.getElementById('message');
+  msg.textContent = currentCall.message; msg.style.display = 'block';
+  speak(currentCall.message);
+  const qr = document.getElementById('quickReplies');
+  qr.innerHTML = '';
+  (currentCall.quick_replies || ['تمام']).forEach((text) => {
+    const b = document.createElement('button');
+    b.className = 'quick'; b.textContent = text;
+    b.onclick = () => answer('accepted', text);
+    qr.appendChild(b);
+  });
+  qr.classList.remove('hidden');
+};
+document.getElementById('btnReject').onclick = () => answer('rejected');
+document.getElementById('btnSnooze').onclick = () => answer('snoozed');
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(TOKEN)}`);
+  ws.onopen = () => { const c = document.getElementById('conn'); c.textContent = 'متصل'; c.className = 'on'; };
+  ws.onclose = () => {
+    const c = document.getElementById('conn'); c.textContent = 'غير متصل — إعادة محاولة…'; c.className = 'off';
+    setTimeout(connect, 2000);
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'incoming_call') onCall(msg);
+    if (msg.type === 'call_handled' && currentCall && msg.call_id === currentCall.call_id) showIdle();
+  };
+}
+connect();
+</script>
+</body>
+</html>

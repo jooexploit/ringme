@@ -1,0 +1,16 @@
+name = "ringme-relay"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+
+[[durable_objects.bindings]]
+name = "RING_ROOM"
+class_name = "RingRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RingRoom"]
+
+# Optional: a fixed owner token that always works on this relay.
+# Set it as a secret (never commit the value):
+#   npx wrangler secret put RINGME_TOKEN
+# Without it, tokens are created from the app via POST /register.

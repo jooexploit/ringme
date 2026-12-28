@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"Ranna (رنة) relay — lets an AI agent ring its owner's phone. MVP.","main":"server.js","name":"ringme-relay","private":true,"scripts":{"start":"node server.js","test":"node test-client.js"},"version":"0.1.0"}
