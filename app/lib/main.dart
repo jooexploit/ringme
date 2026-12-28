@@ -15,8 +15,9 @@ import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide GlobalMaterialLocalizations;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -45,6 +46,7 @@ class RannaApp extends StatelessWidget {
       title: 'Ringme',
       locale: Locale(lang),
       supportedLocales: const [Locale('ar'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true).copyWith(
         colorScheme: ColorScheme.fromSeed(
@@ -126,7 +128,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         final prefs = await SharedPreferences.getInstance();
         final seen = prefs.getBool('seen_onboarding') ?? false;
-        appLang.value = prefs.getString('lang') ?? 'ar';
+        appLang.value = prefs.getString('lang') ?? 'en';
         if (mounted) {
           setState(() {
             _splash = false;
@@ -1383,7 +1385,7 @@ Warning: the token above is the ring key. Never share it with anyone.
               child: Text(tr('حفظ وإعادة الاتصال')),
             ),
             const SizedBox(height: 28),
-            Text(tr('آخر حدث: $_lastEvent'),
+            Text('${tr('آخر حدث:')} $_lastEvent',
                 style: const TextStyle(color: Colors.white70)),
             Card(
               margin: const EdgeInsets.only(top: 20),

@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 /// App language: 'ar' (default) or 'en'. Persisted in SharedPreferences.
-final ValueNotifier<String> appLang = ValueNotifier<String>('ar');
+final ValueNotifier<String> appLang = ValueNotifier<String>('en');
 bool get isAr => appLang.value == 'ar';
 String tr(String ar) {
   if (isAr) return ar;
@@ -14,6 +14,7 @@ String tr(String ar) {
   return ar;
 }
 const Map<String, String> _en = {
+  "آخر حدث:": "Last event:",
   "\$label \${(f * 100).round()}% — مرة واحدة بس": "one-time download",
   "آخر حدث: \$_lastEvent": "Last event: ",
   "أجلت مكالمة \${call.agentName} ⏰": "Snoozed ",
