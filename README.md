@@ -71,7 +71,27 @@ reply, and returns it in the same HTTP response.
 
 ## Quick start
 
-### 1) Deploy your relay on Cloudflare (free)
+### Easiest: let your AI agent set it up for you
+
+You only install the app. Give your agent this prompt and it does the
+rest — reads this repo, deploys your relay, and walks you through the
+two taps only you can do:
+
+```text
+Set up Ringme for me so you can ring my phone when you need my
+decision. Read https://github.com/jooexploit/ringme and follow its
+README: deploy the relay on my Cloudflare account (ask me to log in
+if needed), then tell me the relay URL. I'll install the Ringme APK
+from the repo's Releases page and paste the URL in the app to create
+my token. Then copy the ready-made prompt from the app back to you,
+and send me a test ring to prove it works. After that, ring me
+whenever you finish important work or need my decision instead of
+waiting for me to open the chat.
+```
+
+### Manual setup
+
+#### 1) Deploy your relay on Cloudflare (free)
 
 You need a free [Cloudflare](https://dash.cloudflare.com/sign-up)
 account. From your computer:
@@ -92,14 +112,14 @@ Object named `RING_ROOM` with class `RingRoom`; the included
 > There is no shared public relay — everyone deploys their own, so
 > your calls and token stay with you only.
 
-### 2) Get the app
+#### 2) Get the app
 
 - Download the latest `ringme-*.apk` from the
   [Releases](https://github.com/jooexploit/ringme/releases) page and
   install it (Android sideload).
 - Or build it yourself: `cd app && flutter build apk --release`
 
-### 3) Connect and test
+#### 3) Connect and test
 
 1. Open the app and walk through the setup steps: permissions (one
    "enable" button each), then download the voice models or skip them.
