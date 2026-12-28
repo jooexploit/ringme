@@ -1,10 +1,8 @@
-# Ringme app · تطبيق رنة
+# Ringme app
 
 Flutter Android app. See the [root README](../README.md) for setup,
 self-hosting your relay, and the API.
-
-تطبيق أندرويد بـ Flutter. شوف [الـ README الرئيسي](../README.md)
-للإعداد ونشر الـ relay بتاعك والـ API.
+Arabic translation: [README.ar.md](../README.ar.md).
 
 ```bash
 flutter pub get
