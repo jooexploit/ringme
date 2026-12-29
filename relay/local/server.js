@@ -15,10 +15,12 @@
 //   5. POST /call blocks until that answer arrives (or CALL_TIMEOUT_MS
 //      passes) and returns it as JSON to the agent.
 //
-// MVP notes:
-//   - One shared demo token (env RINGME_TOKEN, default below). Production
-//     must issue one token per agent, require the owner's approval the
-//     first time an agent calls, and support revoking a token from the app.
+// Notes:
+//   - Env RINGME_TOKEN is the legacy owner token. POST /register creates
+//     extra tokens; POST /revoke and /rotate (Bearer auth) invalidate /
+//     replace a registered token. The env token itself cannot be
+//     revoked via the API — change the env value and restart.
+//   - Field caps match relay/worker.js. Tokens are never logged.
 //   - In production this relay moves to Cloudflare Workers + Durable
 //     Objects (one object per user holding the phone socket) + FCM/APNs
 //     push to wake a killed app. See ../README.md.
@@ -35,6 +37,35 @@ const CALL_TIMEOUT_MS = Number(process.env.CALL_TIMEOUT_MS || 60000);
 
 const phones = new Set(); // connected phone sockets
 const pending = new Map(); // call_id -> { resolve, timer, call }
+const registered = new Set(); // tokens created via /register
+const LIMITS = { agent_name: 80, reason: 300, message: 1000,
+  quick_replies: 4, quick_reply: 80, reply: 1000, body_bytes: 16384 };
+
+function validateCall(body) {
+  for (const field of ['agent_name', 'reason', 'message']) {
+    if (body[field] != null && String(body[field]).length > LIMITS[field]) {
+      return `${field} exceeds ${LIMITS[field]} characters`;
+    }
+  }
+  if (body.quick_replies != null) {
+    if (!Array.isArray(body.quick_replies)) return 'quick_replies must be an array';
+    if (body.quick_replies.length > LIMITS.quick_replies) {
+      return `quick_replies exceeds ${LIMITS.quick_replies} items`;
+    }
+    if (body.quick_replies.some(r => String(r).length > LIMITS.quick_reply)) {
+      return `quick_replies item exceeds ${LIMITS.quick_reply} characters`;
+    }
+  }
+  return null;
+}
+function bearer(req) {
+  const h = req.headers.authorization || '';
+  return h.startsWith('Bearer ') ? h.slice(7) : null;
+}
+function tokenValid(t) { return t === TOKEN || registered.has(t); }
+function disconnectPhones() {
+  for (const ws of phones) { try { ws.close(4001, 'token revoked'); } catch {} }
+}
 
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -42,10 +73,7 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
-function authorized(req) {
-  const header = req.headers.authorization || '';
-  return header === `Bearer ${TOKEN}`;
-}
+function authorized(req) { return tokenValid(bearer(req)); }
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -64,14 +92,50 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && url.pathname === '/register') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; if (raw.length > LIMITS.body_bytes) req.destroy(); });
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(raw || '{}'); } catch {}
+      let token = typeof body.token === 'string' ? body.token.trim() : '';
+      if (!token) token = crypto.randomBytes(32).toString('hex');
+      if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+        return sendJson(res, 400, { error: 'token must be 32-128 chars [A-Za-z0-9_-]' });
+      }
+      if (tokenValid(token)) return sendJson(res, 409, { error: 'token already registered' });
+      registered.add(token);
+      sendJson(res, 201, { ok: true, token });
+    });
+    return;
+  }
+
+  if (req.method === 'POST' &&
+      (url.pathname === '/revoke' || url.pathname === '/rotate')) {
+    const presented = bearer(req);
+    if (!tokenValid(presented)) return sendJson(res, 401, { error: 'invalid token' });
+    if (presented === TOKEN) {
+      return sendJson(res, 403, { error: 'legacy owner token: change ' +
+        'RINGME_TOKEN and restart the relay instead' });
+    }
+    registered.delete(presented);
+    disconnectPhones();
+    if (url.pathname === '/revoke') return sendJson(res, 200, { ok: true, revoked: true });
+    const token = crypto.randomBytes(32).toString('hex');
+    registered.add(token);
+    return sendJson(res, 200, { ok: true, token });
+  }
+
   if (req.method === 'POST' && url.pathname === '/call') {
     if (!authorized(req)) return sendJson(res, 401, { error: 'invalid token' });
     let raw = '';
-    req.on('data', (chunk) => { raw += chunk; if (raw.length > 65536) req.destroy(); });
+    req.on('data', (chunk) => { raw += chunk; if (raw.length > LIMITS.body_bytes) req.destroy(); });
     req.on('end', () => {
       let body;
       try { body = JSON.parse(raw || '{}'); }
       catch { return sendJson(res, 400, { error: 'body must be JSON' }); }
+      const invalid = validateCall(body || {});
+      if (invalid) return sendJson(res, 400, { error: invalid });
 
       const call = {
         type: 'incoming_call',
@@ -111,7 +175,7 @@ const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname !== '/ws') { socket.destroy(); return; }
-  if (url.searchParams.get('token') !== TOKEN) {
+  if (!tokenValid(url.searchParams.get('token'))) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
     return;
@@ -132,7 +196,7 @@ wss.on('connection', (ws) => {
       pending.delete(msg.call_id);
       const status = ['accepted', 'rejected', 'snoozed'].includes(msg.status) ? msg.status : 'accepted';
       console.log(`[call] ${msg.call_id} answered: ${status}${msg.reply ? ` reply="${msg.reply}"` : ''}`);
-      resolve({ call_id: msg.call_id, status, reply: msg.reply || null });
+      resolve({ call_id: msg.call_id, status, reply: msg.reply ? String(msg.reply).slice(0, LIMITS.reply) : null });
       // Tell other connected phones the call was handled.
       const done = JSON.stringify({ type: 'call_handled', call_id: msg.call_id, status });
       for (const other of phones) if (other !== ws && other.readyState === other.OPEN) other.send(done);
@@ -153,6 +217,6 @@ setInterval(() => {
 server.listen(PORT, () => {
   console.log(`Ranna relay listening on http://localhost:${PORT}`);
   console.log(`  simulator : http://localhost:${PORT}/`);
-  console.log(`  call API  : POST http://localhost:${PORT}/call  (Authorization: Bearer ${TOKEN})`);
-  console.log(`  phone WS  : ws://localhost:${PORT}/ws?token=${TOKEN}`);
+  console.log(`  call API  : POST http://localhost:${PORT}/call  (Authorization: Bearer <token>)`);
+  console.log(`  phone WS  : ws://localhost:${PORT}/ws?token=<token>`);
 });

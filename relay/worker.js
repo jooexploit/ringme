@@ -7,6 +7,14 @@
 //   POST /register  create a token (relay-generated, or app-supplied
 //                {token}); stored only as SHA-256 hash in that token's
 //                own Durable Object room. Rate-limited per IP.
+//   POST /revoke    Authorization: Bearer <token> — invalidate it now
+//                and disconnect its phone sockets. After this the
+//                token gets 401 everywhere.
+//   POST /rotate    Authorization: Bearer <token> — register a fresh
+//                token, invalidate the old one, return the new token.
+//                The legacy RINGME_TOKEN secret cannot be revoked or
+//                rotated via the API (403): rotate the Worker secret
+//                itself (wrangler secret put RINGME_TOKEN).
 //   GET  /health
 //   GET  /       web phone simulator
 // Each registered token is its own room; the legacy owner secret
@@ -17,6 +25,28 @@
 // production would use one room per user with per-agent tokens.
 
 const CALL_TIMEOUT_MS = 60000;
+// Field caps for POST /call (oversized values -> 400, never truncated
+// silently) and for the phone's reply (truncated, it is user input).
+const LIMITS = { agent_name: 80, reason: 300, message: 1000,
+  quick_replies: 4, quick_reply: 80, reply: 1000, body_bytes: 16384 };
+
+function validateCall(body) {
+  for (const field of ['agent_name', 'reason', 'message']) {
+    if (body[field] != null && String(body[field]).length > LIMITS[field]) {
+      return `${field} exceeds ${LIMITS[field]} characters`;
+    }
+  }
+  if (body.quick_replies != null) {
+    if (!Array.isArray(body.quick_replies)) return 'quick_replies must be an array';
+    if (body.quick_replies.length > LIMITS.quick_replies) {
+      return `quick_replies exceeds ${LIMITS.quick_replies} items`;
+    }
+    if (body.quick_replies.some(r => String(r).length > LIMITS.quick_reply)) {
+      return `quick_replies item exceeds ${LIMITS.quick_reply} characters`;
+    }
+  }
+  return null;
+}
 
 function json(code, obj) {
   return new Response(JSON.stringify(obj), {
@@ -55,9 +85,26 @@ export class RingRoom {
       await this.ctx.storage.put(key, hits);
       return json(200, { ok: true, remaining: 10 - hits.length });
     }
+    // Internal: revoke this room's token (called by /revoke, /rotate).
+    if (url.pathname === '/_revoke' && request.method === 'POST') {
+      const registered = await this.ctx.storage.get('token_hash');
+      if (!registered) return json(401, { error: 'invalid token' });
+      await this.ctx.storage.delete('token_hash');
+      await this.ctx.storage.delete('created_at');
+      for (const [id, resolve] of this.pending) {
+        resolve({ call_id: id, status: 'no_answer' });
+      }
+      this.pending.clear();
+      const stale = await this.ctx.storage.list({ prefix: 'pending:' });
+      for (const key of stale.keys()) await this.ctx.storage.delete(key);
+      for (const ws of this.ctx.getWebSockets()) {
+        try { ws.close(4001, 'token revoked'); } catch {}
+      }
+      return json(200, { ok: true, revoked: true });
+    }
     // Registered-token rooms must prove registration; owner room is
     // flagged by the worker via header after secret comparison.
-    if ((url.pathname === '/ws' || url.pathname === '/call') &&
+    if ((url.pathname === '/ws' || url.pathname === '/call' || url.pathname === '/_check') &&
         request.headers.get('X-Ringme-Owner') !== '1') {
       const registered = await this.ctx.storage.get('token_hash');
       if (!registered) return json(401, { error: 'invalid token' });
@@ -77,11 +124,17 @@ export class RingRoom {
     if (url.pathname === '/health') {
       return json(200, { ok: true, phones_connected: this.ctx.getWebSockets().length });
     }
+    if (url.pathname === '/_check') return json(200, { ok: true });
 
     if (url.pathname === '/call' && request.method === 'POST') {
+      if (Number(request.headers.get('Content-Length') || 0) > LIMITS.body_bytes) {
+        return json(413, { error: 'body too large' });
+      }
       let body;
       try { body = await request.json(); }
       catch { return json(400, { error: 'body must be JSON' }); }
+      const invalid = validateCall(body || {});
+      if (invalid) return json(400, { error: invalid });
 
       const call = {
         type: 'incoming_call',
@@ -103,6 +156,15 @@ export class RingRoom {
       const payload = JSON.stringify(call);
       for (const ws of phones) { try { ws.send(payload); } catch {} }
 
+      // Persist pending-call metadata so a DO restart/hibernation
+      // during the wait leaves a record that expires cleanly instead
+      // of a stale call. Note: the in-flight HTTP response itself
+      // cannot survive a restart — the agent then sees a dropped
+      // request, and the stored record is expired by alarm().
+      const expires = Date.now() + CALL_TIMEOUT_MS;
+      await this.ctx.storage.put('pending:' + call.call_id,
+        { call_id: call.call_id, expires });
+      try { await this.ctx.storage.setAlarm(expires + 1000); } catch {}
       const answer = await new Promise((resolve) => {
         const timer = setTimeout(() => {
           this.pending.delete(call.call_id);
@@ -110,6 +172,7 @@ export class RingRoom {
         }, CALL_TIMEOUT_MS);
         this.pending.set(call.call_id, (ans) => { clearTimeout(timer); resolve(ans); });
       });
+      await this.ctx.storage.delete('pending:' + call.call_id);
       return json(200, answer);
     }
 
@@ -123,10 +186,30 @@ export class RingRoom {
       const resolve = this.pending.get(msg.call_id);
       this.pending.delete(msg.call_id);
       const status = ['accepted', 'rejected', 'snoozed'].includes(msg.status) ? msg.status : 'accepted';
-      resolve({ call_id: msg.call_id, status, reply: msg.reply || null });
+      const reply = msg.reply ? String(msg.reply).slice(0, LIMITS.reply) : null;
+      resolve({ call_id: msg.call_id, status, reply });
       const done = JSON.stringify({ type: 'call_handled', call_id: msg.call_id, status });
       for (const other of this.ctx.getWebSockets()) {
         if (other !== ws) { try { other.send(done); } catch {} }
+      }
+    }
+  }
+
+  // Expire persisted pending-call records (see /call). Also tells any
+  // still-connected phone the call is over.
+  async alarm() {
+    const now = Date.now();
+    const records = await this.ctx.storage.list({ prefix: 'pending:' });
+    for (const [key, rec] of records) {
+      if (rec && rec.expires <= now) {
+        await this.ctx.storage.delete(key);
+        if (!this.pending.has(rec.call_id)) {
+          const done = JSON.stringify(
+            { type: 'call_handled', call_id: rec.call_id, status: 'no_answer' });
+          for (const ws of this.ctx.getWebSockets()) {
+            try { ws.send(done); } catch {}
+          }
+        }
       }
     }
   }
@@ -211,7 +294,8 @@ export default {
     }
 
     let presented = null;
-    if (url.pathname === '/call' && request.method === 'POST') {
+    if (['/call', '/revoke', '/rotate'].includes(url.pathname) &&
+        request.method === 'POST') {
       const auth = request.headers.get('Authorization') || '';
       presented = auth.startsWith('Bearer ') ? auth.slice(7) : null;
     } else if (url.pathname === '/ws') {
@@ -222,13 +306,36 @@ export default {
     if (!presented || !TOKEN_RE.test(presented)) return json(401, { error: 'invalid token' });
 
     if (env.RINGME_TOKEN && presented === env.RINGME_TOKEN) {
+      if (url.pathname === '/revoke' || url.pathname === '/rotate') {
+        return json(403, { error: 'legacy owner token: rotate the ' +
+          'RINGME_TOKEN Worker secret instead (wrangler secret put RINGME_TOKEN)' });
+      }
       const headers = new Headers(request.headers);
       headers.set('X-Ringme-Owner', '1');
       const id = env.RING_ROOM.idFromName('owner');
       return env.RING_ROOM.get(id).fetch(new Request(request, { headers }));
     }
     const hash = await sha256hex(presented);
-    const id = env.RING_ROOM.idFromName('tok:' + hash);
-    return env.RING_ROOM.get(id).fetch(request);
+    const room = env.RING_ROOM.get(env.RING_ROOM.idFromName('tok:' + hash));
+    if (url.pathname === '/revoke') {
+      return room.fetch(new Request('https://do/_revoke', { method: 'POST' }));
+    }
+    if (url.pathname === '/rotate') {
+      const check = await room.fetch(new Request('https://do/_check'));
+      if (check.status !== 200) return json(401, { error: 'invalid token' });
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const token = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+      const newHash = await sha256hex(token);
+      const newRoom = env.RING_ROOM.get(env.RING_ROOM.idFromName('tok:' + newHash));
+      const reg = await newRoom.fetch(new Request('https://do/_register', {
+        method: 'POST', body: JSON.stringify({ hash: newHash }),
+      }));
+      if (reg.status !== 201) return json(500, { error: 'rotate failed, old token kept' });
+      await room.fetch(new Request('https://do/_revoke', { method: 'POST' }));
+      return json(200, { ok: true, token,
+        call_url: url.origin + '/call',
+        ws_url: 'wss://' + url.host + '/ws' });
+    }
+    return room.fetch(request);
   },
 };

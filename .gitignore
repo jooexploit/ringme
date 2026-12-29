@@ -20,6 +20,7 @@ relay/local/node_modules/
 .env.*
 !.env.example
 *.keystore
+*.jks
 key.properties
 
 # OS / editors

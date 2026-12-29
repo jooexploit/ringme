@@ -118,6 +118,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _testStatus = '';
   bool _testing = false;
   bool _creatingToken = false;
+  bool _managingToken = false;
+  String _tokenStatus = '';
   List<Map<String, dynamic>> _agents = [];
 
   @override
@@ -425,6 +427,113 @@ Warning: the token above is the ring key. Never share it with anyone.
       if (mounted) setState(() => _creatingToken = false);
     }
   }
+
+  String _relayBase() {
+    var base = _urlController.text.trim();
+    base = base.replaceFirst('wss://', 'https://').replaceFirst('ws://', 'http://');
+    if (base.endsWith('/')) base = base.substring(0, base.length - 1);
+    return base;
+  }
+
+  Future<(int, Map<String, dynamic>)> _postAuthed(String path) async {
+    final client = HttpClient();
+    try {
+      final req = await client.postUrl(Uri.parse('${_relayBase()}$path'));
+      req.headers.contentType = ContentType.json;
+      req.headers.set('User-Agent', 'Ringme-App/1.7');
+      req.headers.set('Authorization', 'Bearer ${_tokenController.text.trim()}');
+      req.write('{}');
+      final res = await req.close();
+      final body = await res.transform(utf8.decoder).join();
+      Map<String, dynamic> data = {};
+      try { data = jsonDecode(body) as Map<String, dynamic>; } catch (_) {}
+      return (res.statusCode, data);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<bool> _confirm(String title, String body, String action) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('إلغاء'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true),
+              child: Text(action)),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _rotateToken() async {
+    if (_managingToken || _tokenController.text.trim().isEmpty) return;
+    final ok = await _confirm(
+      tr('تجديد التوكن؟'),
+      tr('هيتعمل توكن جديد والقديم هيتلغي فورًا. أي agent معاه التوكن القديم مش هيقدر يرن عليك، فلازم تديله البرومبت الجديد.'),
+      tr('جدّد التوكن'),
+    );
+    if (!ok) return;
+    setState(() { _managingToken = true; _tokenStatus = tr('بنعملك توكن جديد…'); });
+    try {
+      final (code, data) = await _postAuthed('/rotate');
+      final token = data['token'] as String?;
+      if (code == 403) {
+        setState(() => _tokenStatus = tr('التوكن ده قديم (legacy) ومش بيتلغي من التطبيق — غيّر سر RINGME_TOKEN في الـ relay بتاعك.'));
+        return;
+      }
+      if (code != 200 || token == null || token.isEmpty) {
+        throw Exception('rotate $code');
+      }
+      _tokenController.text = token;
+      await _saveSettings();
+      setState(() => _tokenStatus = tr('اتجدد التوكن ✅ القديم اتلغى، انسخ البرومبت الجديد واديه للـ agents بتوعك.'));
+      await _startService(restart: true);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _tokenStatus = tr('ما قدرناش نجدد التوكن — اتأكد من عنوان الـ relay والنت وجرّب تاني. التوكن القديم لسه شغال.'));
+      }
+    } finally {
+      if (mounted) setState(() => _managingToken = false);
+    }
+  }
+
+  Future<void> _revokeToken() async {
+    if (_managingToken || _tokenController.text.trim().isEmpty) return;
+    final ok = await _confirm(
+      tr('إلغاء التوكن؟'),
+      tr('التوكن هيتلغي فورًا ومحدش هيقدر يرن عليك بيه. تقدر تعمل توكن جديد بعدين من خطوات الإعداد.'),
+      tr('الغي التوكن'),
+    );
+    if (!ok) return;
+    setState(() { _managingToken = true; _tokenStatus = tr('بنلغي التوكن…'); });
+    try {
+      final (code, _) = await _postAuthed('/revoke');
+      if (code == 403) {
+        setState(() => _tokenStatus = tr('التوكن ده قديم (legacy) ومش بيتلغي من التطبيق — غيّر سر RINGME_TOKEN في الـ relay بتاعك.'));
+        return;
+      }
+      if (code != 200) throw Exception('revoke $code');
+      _tokenController.text = '';
+      await _saveSettings();
+      try { await _native.invokeMethod('stopService'); } catch (_) {}
+      setState(() {
+        _connected = false;
+        _tokenStatus = tr('اتلغى التوكن ✅ محدش يقدر يرن عليك دلوقتي. اعمل توكن جديد من خطوات الإعداد لما تحتاج.');
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _tokenStatus = tr('ما قدرناش نلغي التوكن — اتأكد من عنوان الـ relay والنت وجرّب تاني.'));
+      }
+    } finally {
+      if (mounted) setState(() => _managingToken = false);
+    }
+  }
+
 
   Future<void> _testConnection() async {
     if (_tokenController.text.trim().isEmpty) {
@@ -1384,6 +1493,38 @@ Warning: the token above is the ring key. Never share it with anyone.
               },
               child: Text(tr('حفظ وإعادة الاتصال')),
             ),
+            if (_tokenController.text.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _managingToken ? null : _rotateToken,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(tr('جدّد التوكن')),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _managingToken ? null : _revokeToken,
+                      icon: const Icon(Icons.block),
+                      label: Text(tr('الغي التوكن')),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                tr('لو التوكن اتسرب: جدّده فيتلغي القديم فورًا، أو الغيه خالص. بعد التجديد انسخ البرومبت الجديد للـ agents.'),
+                style: const TextStyle(color: Colors.white54, height: 1.5),
+              ),
+            ],
+            if (_tokenStatus.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(_tokenStatus,
+                  style: const TextStyle(color: Colors.amber, height: 1.5)),
+            ],
             const SizedBox(height: 28),
             Text('${tr('آخر حدث:')} $_lastEvent',
                 style: const TextStyle(color: Colors.white70)),

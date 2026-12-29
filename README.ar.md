@@ -113,6 +113,8 @@ curl -X POST https://ringme-relay.<your-subdomain>.workers.dev/call \
 | Endpoint | الوصف |
 |---|---|
 | `POST /register` | يعمل توكن جديد ويسجّله (rate-limited) |
+| `POST /rotate` | بالتوكن: توكن جديد والقديم يتلغي فورًا |
+| `POST /revoke` | بالتوكن: إلغاء التوكن وقطع اتصال الموبايل |
 | `POST /call` | يرن على الموبايل ويستنى الرد |
 | `GET /ws?token=…` | اتصال التطبيق الدائم |
 | `GET /health` | حالة الـ relay |

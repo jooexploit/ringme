@@ -144,6 +144,8 @@ Your phone rings, and your reply comes back in the curl response. 📞
 | Endpoint | Description |
 |---|---|
 | `POST /register` | Create and register a new token (rate-limited) |
+| `POST /rotate` | Bearer auth: new token, old one invalidated immediately |
+| `POST /revoke` | Bearer auth: invalidate the token and disconnect the phone |
 | `POST /call` | Ring the phone and wait for the reply |
 | `GET /ws?token=…` | The app's persistent WebSocket connection |
 | `GET /health` | Relay status |
@@ -169,6 +171,13 @@ Your phone rings, and your reply comes back in the curl response. 📞
 - Phone offline or ringing switched off → `503 no phone connected`.
   Wrong token → `401`. A custom `User-Agent` header is required
   (Cloudflare rejects the default one).
+- Field caps (oversized → `400`): `agent_name` 80 chars, `reason` 300,
+  `message` 1000, `quick_replies` max 4 items of 80 chars each.
+- Leaked token? Regenerate or revoke it from the app home screen
+  (`/rotate` / `/revoke`); the old token gets `401` immediately and
+  the phone socket is disconnected. The legacy `RINGME_TOKEN` Worker
+  secret cannot be revoked via the API (`403`) — rotate the secret
+  itself with `wrangler secret put RINGME_TOKEN`.
 
 ## Prompt template
 
@@ -226,6 +235,9 @@ Warning: the token above is the ring key. Never share it with anyone.
 - `/register` is open so new users can start instantly, protected by a
   per-IP rate limit. Since the relay is yours, you can lock it down
   however you like.
+- Tokens can be rotated/revoked from the app; cleartext traffic is
+  allowed only to localhost (local dev relay), everything else must
+  be HTTPS/WSS; tokens are never written to logs.
 - See [SECURITY.md](SECURITY.md) for vulnerability reports.
 
 ## Known limitations
@@ -233,14 +245,19 @@ Warning: the token above is the ring key. Never share it with anyone.
 - **Force Stop** from Android Settings stops everything until you
   reopen the app (future fix: FCM wake-up).
 - One token for all agents today: share it with several agents and
-  each call shows the agent's name, but per-agent revocation is a
-  future step (per-agent tokens + first-time approval).
+  each call shows the agent's name, but revoking affects all of them;
+  per-agent tokens + first-time approval are a future step.
+- If the relay restarts during the 60-second answer wait, that call's
+  HTTP response is lost (the pending record expires cleanly and the
+  phone is told the call ended); the agent should retry.
 - Android only for now; iOS needs PushKit + CallKit and an Apple
   Developer account.
 - Voice models download once (~134 MB Arabic+English speech, ~103 MB
   microphone transcription) and are not bundled in the APK.
 - Release APKs are debug-signed for direct sideloading, not Play
-  Store distribution.
+  Store distribution, until a release keystore is configured
+  (`app/android/key.properties`, gitignored — see
+  `app/android/app/build.gradle.kts`). R8 shrinking is enabled.
 
 ## Project structure
 
