@@ -1067,7 +1067,7 @@ Warning: the token above is the ring key. Never share it with anyone.
             _modelCard(
               icon: Icons.mic_none,
               title: tr('موديل الميكروفون'),
-              body: tr('حوالي 103MB مرة واحدة — عشان ترد بصوتك ويتحول كلامك لنص عربي أو إنجليزي.'),
+              body: tr('حوالي 69MB مرة واحدة — عشان ترد بصوتك ويتحول كلامك لنص عربي أو إنجليزي.'),
               ready: sttReady,
               onDownload: () => _downloadModel(false),
             ),

@@ -1,8 +1,11 @@
-// On-device voice: sherpa-onnx (k2-fsa) Piper TTS + Whisper STT.
+// On-device voice: sherpa-onnx (k2-fsa) Piper TTS + TinyASR STT
+// (Telegram's on-device recognizer, Apache-2.0).
 // Models download on first use (progress reported), then work offline:
 //   Piper Arabic  vits-piper-ar_JO-kareem-low   ~67 MB tar.bz2
 //   Piper English vits-piper-en_US-amy-low      ~67 MB tar.bz2
-//   Whisper tiny multilingual int8 (ar+en)      ~103 MB total files
+//   TinyASR Arabic pack (incl. ar-EG)           ~31 MB
+//   TinyASR English pack                        ~32 MB
+//   TinyASR language ID + Silero VAD            ~6 MB
 // Native Android TTS/STT are only a fallback: on the owner's phone
 // Google voice search is unavailable for ar-EG and no Arabic TTS
 // voice is installed, which is why this exists.
@@ -11,6 +14,8 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
+
+import 'tinyasr_ffi.dart';
 
 typedef Progress = void Function(String label, double fraction);
 
@@ -106,16 +111,18 @@ class VoiceModels {
   /// Which on-device models are already downloaded.
   static Future<Map<String, bool>> modelsStatus() async {
     final models = await _modelsDir();
-    final whisper = Directory('${models.path}/whisper-tiny');
+    final tiny = Directory('${models.path}/tinyasr');
     Future<bool> big(String n) async {
-      final f = File('${whisper.path}/$n');
+      final f = File('${tiny.path}/$n');
       return await f.exists() && await f.length() > 100000;
     }
     return {
       'tts_ar': await _archiveReady(ttsArName),
       'tts_en': await _archiveReady(ttsEnName),
-      'stt': await big('tiny-encoder.int8.onnx') &&
-          await big('tiny-decoder.int8.onnx'),
+      'stt': await big('ar.tzf') &&
+          await big('en-es-it-pt.tzf') &&
+          await big('tinylid.bin') &&
+          await big('silero_vad.onnx'),
     };
   }
 
@@ -131,20 +138,35 @@ class VoiceModels {
     }
   }
 
-  /// Download Whisper tiny STT model files with progress.
-  static Future<void> ensureStt({Progress? onProgress}) async {
+  static const _tinyBase =
+      'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models';
+
+  /// Download + decompress one gzipped TinyASR file if needed.
+  static Future<File> _ensureTinyFile(
+      String name, String label, Progress? onProgress) async {
     final models = await _modelsDir();
-    final dir = Directory('${models.path}/whisper-tiny');
+    final dir = Directory('${models.path}/tinyasr');
     await dir.create(recursive: true);
-    const base =
-        'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main';
-    for (final f in [
-      'tiny-encoder.int8.onnx',
-      'tiny-decoder.int8.onnx',
-      'tiny-tokens.txt',
+    final out = File('${dir.path}/$name');
+    if (await out.exists() && await out.length() > 100000) return out;
+    final gz = await _download(
+        '$_tinyBase/$name.gz', File('${dir.path}/$name.gz'), label, onProgress);
+    final bytes = GZipDecoder().decodeBytes(await gz.readAsBytes());
+    await out.writeAsBytes(bytes, flush: true);
+    await gz.delete().catchError((_) => gz);
+    return out;
+  }
+
+  /// Download TinyASR STT packs (Arabic + English + language ID + VAD,
+  /// ~69 MB total) with progress.
+  static Future<void> ensureStt({Progress? onProgress}) async {
+    for (final name in [
+      'ar.tzf',
+      'en-es-it-pt.tzf',
+      'tinylid.bin',
+      'silero_vad.onnx',
     ]) {
-      await _download('$base/$f', File('${dir.path}/$f'),
-          'تنزيل موديل الميكروفون', onProgress);
+      await _ensureTinyFile(name, 'تنزيل موديل الميكروفون', onProgress);
     }
   }
 
@@ -192,48 +214,29 @@ class VoiceModels {
     }
   }
 
-  static sherpa.OfflineRecognizer? _recognizer;
-
-  /// Transcribe a 16 kHz mono wav file with Whisper tiny (ar+en).
+  /// Transcribe a 16 kHz mono wav file with TinyASR. The spoken
+  /// language (Arabic/Egyptian or English) is detected on-device.
   static Future<String> transcribe(String wavPath,
       {Progress? onProgress}) async {
     _init();
-    if (_recognizer == null) {
-      final models = await _modelsDir();
-      final dir = Directory('${models.path}/whisper-tiny');
-      await dir.create(recursive: true);
-      const base =
-          'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main';
-      final encoder = await _download('$base/tiny-encoder.int8.onnx',
-          File('${dir.path}/tiny-encoder.int8.onnx'), 'تنزيل موديل التعرف على الصوت', onProgress);
-      final decoder = await _download('$base/tiny-decoder.int8.onnx',
-          File('${dir.path}/tiny-decoder.int8.onnx'), 'تنزيل موديل التعرف على الصوت', onProgress);
-      final tokens = await _download('$base/tiny-tokens.txt',
-          File('${dir.path}/tiny-tokens.txt'), 'تنزيل موديل التعرف على الصوت', onProgress);
-      _recognizer = sherpa.OfflineRecognizer(
-        sherpa.OfflineRecognizerConfig(
-          model: sherpa.OfflineModelConfig(
-            whisper: sherpa.OfflineWhisperModelConfig(
-              encoder: encoder.path,
-              decoder: decoder.path,
-              language: '', // auto-detect Arabic / English
-              task: 'transcribe',
-            ),
-            tokens: tokens.path,
-            numThreads: 2,
-            debug: false,
-          ),
-        ),
-      );
-    }
+    await ensureStt(onProgress: onProgress);
+    final models = await _modelsDir();
+    final dir = '${models.path}/tinyasr';
     final wave = sherpa.readWave(wavPath);
-    final stream = _recognizer!.createStream();
-    try {
-      stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
-      _recognizer!.decode(stream);
-      return _recognizer!.getResult(stream).text.trim();
-    } finally {
-      stream.free();
-    }
+    final pcm = wave.samples;
+    final lang = tinyAsrDetectLanguage(
+          lidModel: await File('$dir/tinylid.bin').readAsBytes(),
+          vadModel: await File('$dir/silero_vad.onnx').readAsBytes(),
+          pcm: pcm,
+          candidates: 'ar-EG,en',
+        ) ??
+        'ar-EG';
+    final arabic = lang.startsWith('ar');
+    return tinyAsrTranscribe(
+      asrPath: arabic ? '$dir/ar.tzf' : '$dir/en-es-it-pt.tzf',
+      vadPath: '$dir/silero_vad.onnx',
+      language: arabic ? 'ar-EG' : 'en',
+      pcm: pcm,
+    );
   }
 }

@@ -1,4 +1,7 @@
+import java.io.File
 import java.io.FileInputStream
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -90,3 +93,45 @@ flutter {
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
+
+// TinyASR native library (Apache-2.0, https://github.com/dkaraush/tinyasr):
+// prebuilt libtinyasr.so per ABI, fetched at build time with pinned
+// SHA-256, into src/main/jniLibs (gitignored). Set TINYASR_NATIVE_DIR
+// to a folder with <abi>/libtinyasr.so to build it from source instead.
+val tinyAsrAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+val tinyAsrSha256 = mapOf(
+    "arm64-v8a" to "108b707e6814a2968d0102182cb47051719a92ca651d14ce4d656fed3dc6f676",
+    "armeabi-v7a" to "5fe4b37509842dc7e5e1c0accbd91ff58286a754a46fae62895fbefb58b9b5a9",
+    "x86_64" to "8bd5a52ed084b20db68f6ae57d4d7d63983204715ada62f95bf67b911885c490",
+)
+val fetchTinyAsrNative by tasks.registering {
+    val jniRoot = layout.projectDirectory.dir("src/main/jniLibs")
+    outputs.dir(jniRoot)
+    doLast {
+        val localDir = System.getenv("TINYASR_NATIVE_DIR")
+        for (abi in tinyAsrAbis) {
+            val destDir = jniRoot.dir(abi).asFile
+            destDir.mkdirs()
+            val dest = File(destDir, "libtinyasr.so")
+            if (localDir != null) {
+                File(localDir, "$abi/libtinyasr.so").copyTo(dest, overwrite = true)
+                continue
+            }
+            if (!dest.exists()) {
+                val url = "https://github.com/vahid75hj/tinyasr_flutter/releases/" +
+                    "download/v0.1.0/libtinyasr-$abi.so"
+                logger.lifecycle("Downloading TinyASR native library: $url")
+                URI(url).toURL().openStream().use { input ->
+                    dest.outputStream().use { input.copyTo(it) }
+                }
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(dest.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            check(digest == tinyAsrSha256[abi]) {
+                "libtinyasr.so ($abi) SHA-256 mismatch: $digest"
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(fetchTinyAsrNative) }

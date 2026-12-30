@@ -89,7 +89,7 @@ const Map<String, String> _en = {
   "جرّب الميكروفون": "Try the microphone",
   "حط عنوان الـ relay بتاعك الأول — انشره على Cloudflare بتاعك مجانًا (الخطوات في README المشروع) وبعدين الصق عنوانه هنا": "Enter your relay URL first — deploy it free on your own Cloudflare (steps in the project README), then paste its URL here",
   "حفظ وإعادة الاتصال": "Save & reconnect",
-  "حوالي 103MB مرة واحدة — عشان ترد بصوتك ويتحول كلامك لنص عربي أو إنجليزي.": "About 103MB once — reply by voice, transcribed in Arabic or English.",
+  "حوالي 69MB مرة واحدة — عشان ترد بصوتك ويتحول كلامك لنص عربي أو إنجليزي.": "About 69MB once — reply by voice, transcribed in Arabic or English.",
   "حوالي 134MB مرة واحدة — عشان تسمع رسالة الـ agent بصوت واضح.": "About 134MB once — hear the agent's message in a clear voice.",
   "خلص ✅ بيشتغل من غير نت بعد كده": "Done ✅ Works offline from now on",
   "خلي الـ AI agent بتاعك يرن عليك": "Let your AI agent ring you",
